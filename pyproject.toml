@@ -1,0 +1,134 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "generic-upgrade-agent"
+version = "0.1.0"
+description = "A multi-agent AI system for automating software repository modernization powered by Google Gemini"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Generic Upgrade Agent Contributors" }]
+keywords = [
+  "ai",
+  "agents",
+  "upgrade",
+  "modernization",
+  "langchain",
+  "langgraph",
+  "gemini",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Libraries :: Application Frameworks",
+  "Topic :: Software Development :: Quality Assurance",
+]
+requires-python = ">=3.11"
+dependencies = [
+  "langchain>=0.2.0",
+  "langgraph>=0.2.0",
+  "langchain-google-genai>=1.0.0",
+  "google-generativeai>=0.7.0",
+  "click>=8.1.0",
+  "pydantic>=2.7.0",
+  "pydantic-settings>=2.3.0",
+  "python-dotenv>=1.0.0",
+  "rich>=13.7.0",
+  "gitpython>=3.1.43",
+  "toml>=0.10.2",
+  "packaging>=24.0",
+  "pathspec>=0.12.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2.0",
+  "pytest-cov>=5.0.0",
+  "pytest-asyncio>=0.23.0",
+  "ruff>=0.4.0",
+  "black>=24.4.0",
+  "mypy>=1.10.0",
+  "types-toml>=0.10.8",
+  "types-requests>=2.32.0",
+  "respx>=0.21.0",
+]
+
+[project.scripts]
+upgrade-agent = "upgrade_agent.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ar-srika/generic-upgrade-agent"
+Repository = "https://github.com/ar-srika/generic-upgrade-agent"
+Issues = "https://github.com/ar-srika/generic-upgrade-agent/issues"
+Changelog = "https://github.com/ar-srika/generic-upgrade-agent/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/upgrade_agent"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/", "tests/", "docs/", "README.md", "CHANGELOG.md", "LICENSE"]
+
+# ─── pytest ────────────────────────────────────────────────────────────────────
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-v --tb=short"
+# Avoid collecting Pydantic model classes (TestRun, TestResult) as test classes
+python_classes = ["Test", "Spec"]
+
+# ─── mypy ──────────────────────────────────────────────────────────────────────
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
+exclude = ["tests/", "examples/"]
+
+# ─── black ─────────────────────────────────────────────────────────────────────
+[tool.black]
+line-length = 100
+target-version = ["py311", "py312"]
+
+# ─── ruff ──────────────────────────────────────────────────────────────────────
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # isort
+  "B",   # flake8-bugbear
+  "C4",  # flake8-comprehensions
+  "UP",  # pyupgrade
+  "ANN", # flake8-annotations
+  "S",   # flake8-bandit (security)
+  "RUF", # ruff-specific rules
+]
+ignore = [
+  "ANN101", # self annotation
+  "ANN102", # cls annotation
+  "S101",   # assert usage (ok in tests)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["ANN", "S"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["upgrade_agent"]
+
+# ─── coverage ──────────────────────────────────────────────────────────────────
+[tool.coverage.run]
+source = ["src"]
+omit = ["tests/*", "examples/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 70
