@@ -1,4 +1,4 @@
-"""Pydantic schemas for all agent inputs and outputs."""
+"""Pydantic schemas for all agent inputs and outputs — v0.2.0."""
 
 from __future__ import annotations
 
@@ -12,8 +12,6 @@ from pydantic import BaseModel, Field
 
 
 class Severity(str, Enum):
-    """Risk / severity level used across multiple schemas."""
-
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
@@ -21,8 +19,6 @@ class Severity(str, Enum):
 
 
 class RefactorStatus(str, Enum):
-    """Lifecycle status of a refactor action."""
-
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
@@ -31,8 +27,6 @@ class RefactorStatus(str, Enum):
 
 
 class UpgradeComplexity(str, Enum):
-    """Overall estimated upgrade complexity."""
-
     TRIVIAL = "trivial"
     LOW = "low"
     MEDIUM = "medium"
@@ -44,39 +38,108 @@ class UpgradeComplexity(str, Enum):
 
 
 class Dependency(BaseModel):
-    """A single project dependency."""
-
-    name: str = Field(..., description="Dependency name (e.g. 'django', 'spring-boot').")
+    name: str = Field(..., description="Dependency name.")
     current_version: str | None = Field(None, description="Detected version string.")
-    latest_version: str | None = Field(None, description="Latest available version (if known).")
+    latest_version: str | None = Field(None, description="Latest available version.")
     is_outdated: bool = Field(False, description="True when current < latest.")
     ecosystem: str = Field(..., description="Package ecosystem (pip, npm, maven, cargo …).")
+    dev_dependency: bool = Field(False, description="True if this is a dev/test dependency.")
 
 
 class BuildTool(BaseModel):
-    """Detected build / package manager tool."""
-
     name: str = Field(..., description="Tool name (Maven, Gradle, npm, pip, cargo …).")
     config_file: str = Field(..., description="Path to the primary config file.")
     version: str | None = Field(None, description="Detected tool version.")
 
 
+class HotspotFile(BaseModel):
+    """A file identified as a complexity + churn hotspot via git history analysis."""
+
+    file_path: str = Field(..., description="Repository-relative file path.")
+    churn_count: int = Field(0, description="Number of commits touching this file.")
+    complexity: int = Field(0, description="Cyclomatic complexity score.")
+    hotspot_score: float = Field(0.0, description="churn × complexity composite score.")
+    last_authors: list[str] = Field(default_factory=list, description="Recent committers.")
+
+
+class DebtScore(BaseModel):
+    """Composite debt score for a single file."""
+
+    file_path: str = Field(..., description="Repository-relative path.")
+    score: float = Field(0.0, ge=0, le=100, description="Composite debt score 0–100.")
+    band: Severity = Field(Severity.LOW, description="Severity band derived from score.")
+    rule_hits: list[str] = Field(default_factory=list, description="Rule IDs triggered for this file.")
+    hotspot_score: float = Field(0.0, description="Git churn × complexity score.")
+    churn_count: int = Field(0, description="Number of commits in last 6 months.")
+    complexity: int = Field(0, description="Cyclomatic complexity.")
+    semgrep_findings: int = Field(0, description="Number of Semgrep findings in this file.")
+
+
+class SemgrepFinding(BaseModel):
+    """A single finding from Semgrep static analysis."""
+
+    rule_id: str = Field(..., description="Semgrep rule identifier.")
+    file_path: str = Field(..., description="File where the finding was detected.")
+    line: int = Field(0, description="Line number.")
+    message: str = Field(..., description="Human-readable finding message.")
+    severity: Severity = Field(Severity.MEDIUM, description="Finding severity.")
+    category: str = Field("", description="Category tag (security, correctness, performance …).")
+
+
 class AnalysisResult(BaseModel):
-    """Output of the Analysis Agent."""
+    """Output of the Analysis Agent — v0.2.0."""
 
     repo_path: str = Field(..., description="Absolute path of the scanned repository.")
     languages: list[str] = Field(default_factory=list, description="Detected programming languages.")
     frameworks: list[str] = Field(default_factory=list, description="Detected frameworks.")
-    build_tools: list[BuildTool] = Field(default_factory=list, description="Detected build tools.")
-    dependencies: list[Dependency] = Field(
-        default_factory=list, description="All extracted dependencies."
+    framework_versions: dict[str, str] = Field(
+        default_factory=dict,
+        description='Exact detected versions per framework, e.g. {"django": "4.2.3"}.',
     )
+    build_tools: list[BuildTool] = Field(default_factory=list, description="Detected build tools.")
+    dependencies: list[Dependency] = Field(default_factory=list, description="All extracted dependencies.")
     total_files: int = Field(0, description="Total number of source files.")
     total_lines: int = Field(0, description="Approximate total lines of code.")
-    summary: str = Field("", description="Human-readable summary of the analysis.")
-    raw_metadata: dict[str, Any] = Field(
-        default_factory=dict, description="Extra metadata from the scanner."
+    # v0.2.0 additions
+    git_hotspots: list[HotspotFile] = Field(
+        default_factory=list, description="Top hotspot files ranked by churn × complexity."
     )
+    debt_scores: list[DebtScore] = Field(
+        default_factory=list, description="Per-file debt scores."
+    )
+    semgrep_findings: list[SemgrepFinding] = Field(
+        default_factory=list, description="Findings from Semgrep static analysis."
+    )
+    dependency_graph_dot: str = Field(
+        "", description="Dependency graph in DOT/Graphviz format."
+    )
+    dependency_conflicts: list[str] = Field(
+        default_factory=list, description="Detected dependency version conflicts."
+    )
+    active_plugins: list[str] = Field(
+        default_factory=list, description="Plugin names used for analysis."
+    )
+    summary: str = Field("", description="Human-readable summary of the analysis.")
+    raw_metadata: dict[str, Any] = Field(default_factory=dict, description="Extra metadata.")
+
+
+# ─── Rules Engine ──────────────────────────────────────────────────────────────
+
+
+class RuleMatch(BaseModel):
+    """A triggered upgrade rule match."""
+
+    rule_id: str = Field(..., description="Unique rule identifier.")
+    title: str = Field(..., description="Rule title.")
+    description: str = Field(..., description="Detailed description.")
+    severity: Severity = Field(..., description="Severity level.")
+    recommendation: str = Field(..., description="Recommended action.")
+    target_version: str | None = Field(None, description="Recommended target version.")
+    affected_package: str | None = Field(None, description="Package that triggered the rule.")
+    current_version: str | None = Field(None, description="Detected current version.")
+    effort_days: float = Field(0.0, description="Estimated remediation effort.")
+    references: list[str] = Field(default_factory=list, description="Links to migration guides.")
+    ecosystem: str = Field("", description="Ecosystem (java, python, nodejs, any).")
 
 
 # ─── Debt Agent ────────────────────────────────────────────────────────────────
@@ -86,28 +149,29 @@ class DebtItem(BaseModel):
     """A single technical debt finding."""
 
     id: str = Field(..., description="Unique identifier for this debt item.")
-    title: str = Field(..., description="Short title of the debt item.")
-    description: str = Field(..., description="Detailed description of the problem.")
-    file_path: str | None = Field(None, description="File where the debt was found.")
+    title: str = Field(..., description="Short title.")
+    description: str = Field(..., description="Detailed description.")
+    file_path: str | None = Field(None, description="File where found.")
     line_number: int | None = Field(None, description="Line number (1-indexed).")
     severity: Severity = Field(..., description="Risk severity level.")
-    category: str = Field(
-        ...,
-        description="Category: deprecated_api | outdated_library | security | complexity | other",
-    )
-    suggested_fix: str | None = Field(None, description="Brief suggestion on how to fix.")
+    category: str = Field(..., description="Category: deprecated_api | outdated_library | security | complexity | rule_violation | other")
+    suggested_fix: str | None = Field(None, description="Brief suggestion.")
     effort_days: float = Field(0.0, ge=0, description="Estimated effort in person-days.")
+    rule_id: str | None = Field(None, description="Rules engine rule ID if triggered by a rule.")
+    source: str = Field("llm", description="Source: llm | rules_engine | semgrep | git_hotspot")
 
 
 class DebtResult(BaseModel):
-    """Output of the Debt Agent."""
+    """Output of the Debt Agent — v0.2.0."""
 
     items: list[DebtItem] = Field(default_factory=list, description="All identified debt items.")
-    total_effort_days: float = Field(
-        0.0, description="Total estimated effort across all debt items."
+    rule_matches: list[RuleMatch] = Field(
+        default_factory=list, description="Triggered rules engine matches."
     )
-    hotspot_files: list[str] = Field(
-        default_factory=list, description="Files with the most concentrated debt."
+    total_effort_days: float = Field(0.0, description="Total estimated effort.")
+    hotspot_files: list[str] = Field(default_factory=list, description="Top hotspot file paths.")
+    top_debt_scores: list[DebtScore] = Field(
+        default_factory=list, description="Top 10 files by composite debt score."
     )
     summary: str = Field("", description="Human-readable debt summary.")
 
@@ -116,98 +180,74 @@ class DebtResult(BaseModel):
 
 
 class FileChange(BaseModel):
-    """A proposed change to a single file."""
-
-    file_path: str = Field(..., description="Repository-relative path to the file.")
-    change_type: str = Field(
-        ..., description="Type of change: modify | create | delete | rename"
-    )
-    original_snippet: str | None = Field(
-        None, description="Original code snippet (for context / diff display)."
-    )
-    new_snippet: str | None = Field(None, description="Replacement code snippet.")
-    explanation: str = Field(..., description="Why this change is necessary.")
-    automated: bool = Field(
-        True,
-        description="True if the agent can apply this automatically; False if manual intervention needed.",
-    )
+    file_path: str = Field(..., description="Repository-relative path.")
+    change_type: str = Field(..., description="modify | create | delete | rename")
+    original_snippet: str | None = Field(None, description="Original code snippet.")
+    new_snippet: str | None = Field(None, description="Replacement snippet.")
+    explanation: str = Field(..., description="Why this change is needed.")
+    automated: bool = Field(True, description="Can be applied automatically.")
+    tool_applied: str | None = Field(None, description="Refactoring tool that applied this change (openrewrite/2to3/eslint/llm).")
 
 
 class RefactorAction(BaseModel):
-    """A grouped refactor action (may touch multiple files)."""
-
-    id: str = Field(..., description="Unique identifier for this action.")
+    id: str = Field(..., description="Unique identifier.")
     title: str = Field(..., description="Short title.")
-    description: str = Field(..., description="Full description of what will change and why.")
-    debt_item_ids: list[str] = Field(
-        default_factory=list, description="IDs of DebtItems this resolves."
-    )
-    file_changes: list[FileChange] = Field(default_factory=list, description="File-level changes.")
-    status: RefactorStatus = Field(RefactorStatus.PENDING, description="Approval / execution status.")
-    effort_days: float = Field(0.0, ge=0, description="Estimated effort.")
-    risk: Severity = Field(Severity.LOW, description="Risk of this change breaking things.")
+    description: str = Field(..., description="Full description.")
+    debt_item_ids: list[str] = Field(default_factory=list)
+    rule_ids: list[str] = Field(default_factory=list, description="Rules engine rule IDs addressed.")
+    file_changes: list[FileChange] = Field(default_factory=list)
+    status: RefactorStatus = Field(RefactorStatus.PENDING)
+    effort_days: float = Field(0.0, ge=0)
+    risk: Severity = Field(Severity.LOW)
+    refactoring_tool: str | None = Field(None, description="Tool to use: openrewrite | 2to3 | eslint | llm")
 
 
 class RefactorPlan(BaseModel):
-    """Output of the Refactor Agent planning phase."""
-
-    actions: list[RefactorAction] = Field(
-        default_factory=list, description="Proposed refactor actions."
+    actions: list[RefactorAction] = Field(default_factory=list)
+    total_files_affected: int = Field(0)
+    total_effort_days: float = Field(0.0)
+    summary: str = Field("")
+    tool_availability: dict[str, bool] = Field(
+        default_factory=dict, description="Which refactoring tools are available on this host."
     )
-    total_files_affected: int = Field(0, description="Total number of files that will change.")
-    total_effort_days: float = Field(0.0, description="Total effort estimate.")
-    summary: str = Field("", description="Human-readable plan summary for review.")
 
 
 # ─── Test Agent ────────────────────────────────────────────────────────────────
 
 
 class TestSuiteRun(BaseModel):
-    """Result of a single test execution."""
-
-    command: str = Field(..., description="The command that was executed.")
-    exit_code: int = Field(..., description="Process exit code (0 = success).")
-    passed: int = Field(0, description="Number of tests passed.")
-    failed: int = Field(0, description="Number of tests failed.")
-    skipped: int = Field(0, description="Number of tests skipped.")
-    duration_seconds: float = Field(0.0, description="Execution duration.")
-    output: str = Field("", description="Captured stdout/stderr (truncated).")
+    command: str = Field(...)
+    exit_code: int = Field(...)
+    passed: int = Field(0)
+    failed: int = Field(0)
+    skipped: int = Field(0)
+    duration_seconds: float = Field(0.0)
+    output: str = Field("")
 
 
 class TestSuiteResult(BaseModel):
-    """Output of the Test Agent."""
-
-    baseline_run: TestSuiteRun | None = Field(None, description="Tests run BEFORE refactoring.")
-    post_run: TestSuiteRun | None = Field(None, description="Tests run AFTER refactoring.")
-    coverage_before: float | None = Field(None, ge=0, le=100, description="Coverage % before.")
-    coverage_after: float | None = Field(None, ge=0, le=100, description="Coverage % after.")
-    regressions: list[str] = Field(
-        default_factory=list, description="Test names that newly failed after refactor."
-    )
-    summary: str = Field("", description="Human-readable test result summary.")
+    baseline_run: TestSuiteRun | None = Field(None)
+    post_run: TestSuiteRun | None = Field(None)
+    coverage_before: float | None = Field(None, ge=0, le=100)
+    coverage_after: float | None = Field(None, ge=0, le=100)
+    regressions: list[str] = Field(default_factory=list)
+    summary: str = Field("")
 
 
 # ─── Report Agent ──────────────────────────────────────────────────────────────
 
 
 class UpgradeReport(BaseModel):
-    """Final output of the full upgrade pipeline."""
-
-    repo_path: str = Field(..., description="Repository that was analysed.")
-    complexity: UpgradeComplexity = Field(..., description="Overall upgrade complexity estimate.")
-    feasibility_score: float = Field(
-        ..., ge=0, le=10, description="Upgrade feasibility score (0 = impossible, 10 = trivial)."
-    )
-    total_effort_days: float = Field(..., description="Total estimated effort in person-days.")
-    risk_level: Severity = Field(..., description="Overall risk level.")
-    # Sub-results
+    repo_path: str = Field(...)
+    complexity: UpgradeComplexity = Field(...)
+    feasibility_score: float = Field(..., ge=0, le=10)
+    total_effort_days: float = Field(...)
+    risk_level: Severity = Field(...)
     analysis: AnalysisResult | None = None
     debt: DebtResult | None = None
     refactor_plan: RefactorPlan | None = None
     test_results: TestSuiteResult | None = None
-    # Content
-    executive_summary: str = Field("", description="Short executive summary.")
-    recommendations: list[str] = Field(
-        default_factory=list, description="Prioritised action items."
-    )
-    markdown_report: str = Field("", description="Full markdown report (ready to save as .md).")
+    executive_summary: str = Field("")
+    recommendations: list[str] = Field(default_factory=list)
+    markdown_report: str = Field("", description="Full markdown report.")
+    html_report: str = Field("", description="Self-contained HTML report.")

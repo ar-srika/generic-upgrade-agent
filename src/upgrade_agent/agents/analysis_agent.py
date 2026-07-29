@@ -1,4 +1,4 @@
-"""Analysis Agent — detect tech stack, build tools, and dependency versions."""
+"""Analysis Agent — detect tech stack, build tools, dependency versions, git hotspots, and build dependency graph."""
 
 from __future__ import annotations
 
@@ -9,24 +9,14 @@ from langchain_core.messages import HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from ..config import get_settings
-from ..models.schemas import AnalysisResult, BuildTool, Dependency
+from ..models.schemas import AnalysisResult
+from ..plugins import get_registry
 from ..state import UpgradeState
+from ..tools.git_tools import compute_git_hotspots
+from ..tools.graph_tools import build_dependency_graph
 from ..tools.repo_scanner import get_repo_size_mb, scan_repository
 
 logger = logging.getLogger(__name__)
-
-_SYSTEM_PROMPT = """You are the Analysis Agent of the Generic Upgrade Agent pipeline.
-
-Your job is to analyse the raw repository scan data provided and produce a structured, 
-accurate summary of:
-1. Programming languages detected
-2. Frameworks and libraries in use
-3. Build tools and package managers
-4. Key dependencies and their versions
-5. Overall codebase size and complexity indicators
-
-Be concise and factual. Do not suggest changes yet — that is for later agents.
-"""
 
 
 def _build_llm() -> ChatGoogleGenerativeAI:
@@ -39,79 +29,81 @@ def _build_llm() -> ChatGoogleGenerativeAI:
 
 
 def run(state: UpgradeState) -> dict[str, Any]:
-    """Analysis Agent node.
-
-    Scans the repository and uses Gemini to produce a structured
-    :class:`~upgrade_agent.models.schemas.AnalysisResult`.
-
-    Parameters
-    ----------
-    state:
-        The current pipeline state.
-
-    Returns
-    -------
-    dict
-        A partial state update with ``analysis_result`` and appended ``messages``.
-    """
     repo_path: str = state["repo_path"]
     logger.info("[AnalysisAgent] Scanning repository: %s", repo_path)
 
     settings = get_settings()
 
-    # ── Size guard ────────────────────────────────────────────────────────────
+    # Size check
     size_mb = get_repo_size_mb(repo_path)
     if size_mb > settings.max_repo_size_mb:
-        raise ValueError(
-            f"Repository size ({size_mb:.1f} MB) exceeds the configured limit "
-            f"({settings.max_repo_size_mb} MB). Set MAX_REPO_SIZE_MB to override."
-        )
+        raise ValueError(f"Repository size ({size_mb:.1f} MB) exceeds limit ({settings.max_repo_size_mb} MB).")
 
-    # ── Structural scan ───────────────────────────────────────────────────────
+    # Plugin scan
     scan = scan_repository(repo_path)
-    logger.debug("[AnalysisAgent] Scan complete: %d files, %d lines", scan["total_files"], scan["total_lines"])
 
-    # ── LLM summary ───────────────────────────────────────────────────────────
+    # Compute complexity per active plugin
+    registry = get_registry()
+    file_complexities: dict[str, int] = {}
+    for plugin_name in scan.get("active_plugins", []):
+        plugin = registry.get(plugin_name)
+        if plugin:
+            try:
+                c_res = plugin.compute_complexity(repo_path)
+                for item in c_res:
+                    file_complexities[item["file"]] = item["complexity"]
+            except Exception as exc:
+                logger.warning("Error computing complexity in %s: %s", plugin_name, exc)
+
+    # Compute Git Hotspots
+    git_hotspots = compute_git_hotspots(repo_path, file_complexities=file_complexities)
+
+    # Build Dependency Graph
+    _, dot_graph, conflicts = build_dependency_graph(scan["dependencies"])
+
+    # LLM summary
     llm = _build_llm()
     structured_llm = llm.with_structured_output(AnalysisResult)
 
-    prompt_content = f"""{_SYSTEM_PROMPT}
+    prompt_content = f"""You are the Analysis Agent of Generic Upgrade Agent v0.2.0.
 
-## Repository Scan Data
+Produce a complete AnalysisResult given the raw scan data below:
 
 - **Path**: {repo_path}
-- **Total files**: {scan['total_files']}
-- **Total lines**: {scan['total_lines']}
-- **Languages detected**: {scan['languages']}
-- **Frameworks detected**: {scan['frameworks']}
-- **Build tools**: {scan['build_tools']}
-- **Dependencies (sample, first 40)**: {scan['dependencies'][:40]}
-- **Target versions requested**: {state.get('target_versions', {})}
+- **Active Plugins**: {scan['active_plugins']}
+- **Languages**: {scan['languages']}
+- **Frameworks**: {scan['frameworks']}
+- **Framework Versions**: {scan['framework_versions']}
+- **Build Tools**: {scan['build_tools']}
+- **Total Files**: {scan['total_files']} | **LOC**: {scan['total_lines']}
+- **Git Hotspots Count**: {len(git_hotspots)}
+- **Dependency Conflicts Detected**: {conflicts}
+- **Dependencies Sample**: {scan['dependencies'][:30]}
 
-Based on this data, produce a complete AnalysisResult. 
-For each dependency, set is_outdated=True if you believe the version is behind the latest stable.
-Fill the `summary` field with a 3-5 sentence human-readable narrative.
+Write a concise narrative `summary` (3-5 sentences) summarizing the architecture and upgrade surface.
 """
 
     user_message = HumanMessage(content=prompt_content)
-    logger.info("[AnalysisAgent] Invoking Gemini for structured analysis…")
+    logger.info("[AnalysisAgent] Invoking Gemini for analysis…")
 
     result: AnalysisResult = structured_llm.invoke([user_message])
 
-    # Ensure repo_path is set (structured output may omit it)
     result = result.model_copy(
         update={
             "repo_path": repo_path,
             "total_files": scan["total_files"],
             "total_lines": scan["total_lines"],
+            "languages": scan["languages"],
+            "frameworks": scan["frameworks"],
+            "framework_versions": scan["framework_versions"],
+            "build_tools": scan["build_tools"],
+            "dependencies": scan["dependencies"],
+            "git_hotspots": git_hotspots,
+            "dependency_graph_dot": dot_graph,
+            "dependency_conflicts": conflicts,
+            "active_plugins": scan["active_plugins"],
             "raw_metadata": scan["raw_metadata"],
         }
-    )
-
-    logger.info(
-        "[AnalysisAgent] Done — %d languages, %d deps",
-        len(result.languages),
-        len(result.dependencies),
     )
 
     return {

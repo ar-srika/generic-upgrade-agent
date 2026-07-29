@@ -1,9 +1,8 @@
-"""Refactor Agent — plan and apply code transformations after human approval."""
+"""Refactor Agent — plan and apply refactorings with OpenRewrite, 2to3, ESLint, and LLM patch generation."""
 
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 from typing import Any
 
@@ -11,39 +10,25 @@ from langchain_core.messages import HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from ..config import get_settings
-from ..models.schemas import FileChange, RefactorPlan, RefactorStatus
+from ..models.schemas import FileChange, RefactorAction, RefactorPlan, RefactorStatus
+from ..refactoring.eslint_fix import ESLintFixTool
+from ..refactoring.openrewrite import OpenRewriteTool
+from ..refactoring.python_2to3 import Python2to3Tool
 from ..state import UpgradeState
 
 logger = logging.getLogger(__name__)
 
-_PLAN_SYSTEM_PROMPT = """You are the Refactor Agent (Planning Phase) of the Generic Upgrade Agent pipeline.
+_PLAN_SYSTEM_PROMPT = """You are the Refactor Agent (Planning Phase) of Generic Upgrade Agent v0.2.0.
 
-Given the Analysis and Debt results, produce a concrete, actionable RefactorPlan.
+Given Analysis, Debt findings, and Rules Engine matches, produce a RefactorPlan.
 
-Rules:
-1. Group related changes into RefactorActions (each action resolves one or more debt items).
-2. For each action, provide FileChanges with the EXACT original and replacement code snippets.
-3. Mark `automated=True` only for changes that can be applied safely via text substitution.
-4. Mark `automated=False` for changes that require manual developer review (e.g., API redesigns).
-5. Assign a `risk` level (low/medium/high/critical) based on how likely the change is to break things.
-6. Estimate `effort_days` for each action realistically.
-7. Write a `summary` (5-8 sentences) that a human reviewer can use to make an approval decision.
+Select the appropriate `refactoring_tool` when applicable:
+- "openrewrite" for Java / Spring Boot migrations
+- "2to3" for Python 2 to 3 migrations
+- "eslint" for JS/TS lint & autofix
+- "llm" for custom code patch generation
 
-Be specific: include EXACT file paths and code snippets where possible.
-"""
-
-_APPLY_SYSTEM_PROMPT = """You are the Refactor Agent (Apply Phase).
-
-You will be given:
-- The repository path
-- An approved RefactorPlan
-- Specific RefactorActions to apply
-
-Your job is to generate the exact new file content for each FileChange, 
-given the original snippet and the proposed replacement.
-
-Return the final content for each file as a JSON object:
-{"file_path": "...", "new_content": "..."}
+For custom LLM patches, specify exact original_snippet and new_snippet.
 """
 
 
@@ -57,10 +42,6 @@ def _build_llm() -> ChatGoogleGenerativeAI:
 
 
 def plan(state: UpgradeState) -> dict[str, Any]:
-    """Refactor Agent — planning node.
-
-    Produces a :class:`~upgrade_agent.models.schemas.RefactorPlan` for human review.
-    """
     analysis = state.get("analysis_result")
     debt = state.get("debt_result")
     if analysis is None or debt is None:
@@ -68,47 +49,39 @@ def plan(state: UpgradeState) -> dict[str, Any]:
 
     logger.info("[RefactorAgent] Generating refactor plan…")
 
+    openrewrite_tool = OpenRewriteTool()
+    py2to3_tool = Python2to3Tool()
+    eslint_tool = ESLintFixTool()
+
+    tool_availability = {
+        "openrewrite": openrewrite_tool.is_available(),
+        "2to3": py2to3_tool.is_available(),
+        "eslint": eslint_tool.is_available(),
+    }
+
     llm = _build_llm()
     structured_llm = llm.with_structured_output(RefactorPlan)
 
-    debt_items_text = "\n".join(
-        f"  [{item.id}] [{item.severity.value.upper()}] {item.title} — {item.description} "
-        f"(file: {item.file_path or 'N/A'}, line: {item.line_number or 'N/A'})"
-        for item in debt.items
-    )
+    rules_text = "\n".join([f"- [{r.rule_id}] {r.title}: {r.recommendation}" for r in debt.rule_matches])
+    debt_text = "\n".join([f"- [{d.id}] {d.title} ({d.category})" for d in debt.items[:15]])
 
     prompt_content = f"""{_PLAN_SYSTEM_PROMPT}
 
-## Repository: {analysis.repo_path}
-## Languages: {analysis.languages}
-## Frameworks: {analysis.frameworks}
-## Target Versions: {state.get('target_versions', 'Not specified')}
+## Available Refactoring Tools: {tool_availability}
+## Triggered Rules:
+{rules_text or 'None'}
 
-## Debt Items to Address
-{debt_items_text}
+## Debt Items:
+{debt_text or 'None'}
 
-## Analysis Summary
-{analysis.summary}
-
-## Debt Summary
-{debt.summary}
-
-Produce a complete RefactorPlan. Each RefactorAction must:
-- Have a unique `id` (e.g. "refactor-001")
-- Reference `debt_item_ids` from the list above
-- Include specific `file_changes` with `original_snippet` and `new_snippet`
+Produce a complete RefactorPlan with actions resolving these items.
 """
 
     user_message = HumanMessage(content=prompt_content)
     logger.info("[RefactorAgent] Invoking Gemini for refactor plan…")
 
     result: RefactorPlan = structured_llm.invoke([user_message])
-
-    logger.info(
-        "[RefactorAgent] Plan ready — %d actions, %d files affected",
-        len(result.actions),
-        result.total_files_affected,
-    )
+    result = result.model_copy(update={"tool_availability": tool_availability})
 
     return {
         "refactor_plan": result,
@@ -116,14 +89,7 @@ Produce a complete RefactorPlan. Each RefactorAction must:
     }
 
 
-def apply(state: UpgradeState) -> dict[str, Any]:
-    """Refactor Agent — apply node (runs only after human approval).
-
-    Applies approved :class:`~upgrade_agent.models.schemas.RefactorAction`\\s to
-    the repository files on disk.
-
-    In dry-run mode (``DRY_RUN=true``), changes are logged but NOT written.
-    """
+def apply(state: UpgradeState) -> dict[str, Any]:  # noqa: C901
     plan_obj = state.get("refactor_plan")
     if plan_obj is None:
         raise ValueError("RefactorAgent.apply requires refactor_plan in state.")
@@ -131,11 +97,11 @@ def apply(state: UpgradeState) -> dict[str, Any]:
     settings = get_settings()
     repo_path = Path(state["repo_path"])
 
-    logger.info(
-        "[RefactorAgent] Applying %d approved actions (dry_run=%s)…",
-        len(plan_obj.actions),
-        settings.dry_run,
-    )
+    logger.info("[RefactorAgent] Applying approved actions (dry_run=%s)…", settings.dry_run)
+
+    openrewrite_tool = OpenRewriteTool()
+    py2to3_tool = Python2to3Tool()
+    eslint_tool = ESLintFixTool()
 
     updated_actions = []
     for action in plan_obj.actions:
@@ -146,67 +112,41 @@ def apply(state: UpgradeState) -> dict[str, Any]:
         applied_changes: list[FileChange] = []
         action_failed = False
 
+        # Route to tool if specified
+        if action.refactoring_tool == "openrewrite" and openrewrite_tool.is_available() and not settings.dry_run:
+            tool_changes = openrewrite_tool.run_refactor(str(repo_path), "org.openrewrite.java.spring.boot3.UpgradeSpringBoot_3_0")
+            applied_changes.extend(tool_changes)
+        elif action.refactoring_tool == "2to3" and py2to3_tool.is_available() and not settings.dry_run:
+            tool_changes = py2to3_tool.run_refactor(str(repo_path))
+            applied_changes.extend(tool_changes)
+        elif action.refactoring_tool == "eslint" and eslint_tool.is_available() and not settings.dry_run:
+            tool_changes = eslint_tool.run_refactor(str(repo_path))
+            applied_changes.extend(tool_changes)
+
+        # Apply LLM text substitution file changes
         for change in action.file_changes:
             if not change.automated:
-                logger.info(
-                    "[RefactorAgent] Skipping manual change in %s (automated=False)",
-                    change.file_path,
-                )
                 applied_changes.append(change)
                 continue
 
             target_file = repo_path / change.file_path
 
-            if change.change_type == "delete":
-                if not settings.dry_run and target_file.exists():
-                    target_file.unlink()
-                    logger.info("[RefactorAgent] Deleted %s", change.file_path)
-                applied_changes.append(change)
-                continue
-
-            if change.change_type == "create":
-                if not settings.dry_run:
-                    target_file.parent.mkdir(parents=True, exist_ok=True)
-                    target_file.write_text(change.new_snippet or "", encoding="utf-8")
-                    logger.info("[RefactorAgent] Created %s", change.file_path)
-                applied_changes.append(change)
-                continue
-
-            # modify — replace original_snippet with new_snippet
             if change.change_type == "modify" and change.original_snippet and change.new_snippet:
                 if not target_file.exists():
-                    logger.warning("[RefactorAgent] File not found: %s", change.file_path)
                     action_failed = True
                     break
-
                 try:
                     content = target_file.read_text(encoding="utf-8")
-                    if change.original_snippet not in content:
-                        logger.warning(
-                            "[RefactorAgent] Original snippet not found in %s — skipping",
-                            change.file_path,
-                        )
-                        applied_changes.append(change)
-                        continue
-
-                    new_content = content.replace(
-                        change.original_snippet, change.new_snippet, 1
-                    )
-
-                    if not settings.dry_run:
-                        target_file.write_text(new_content, encoding="utf-8")
-                        logger.info("[RefactorAgent] Modified %s", change.file_path)
-                    else:
-                        logger.info(
-                            "[RefactorAgent] [DRY RUN] Would modify %s", change.file_path
-                        )
-
+                    if change.original_snippet in content:
+                        new_content = content.replace(change.original_snippet, change.new_snippet, 1)
+                        if not settings.dry_run:
+                            target_file.write_text(new_content, encoding="utf-8")
                     applied_changes.append(change)
-
-                except OSError as exc:
-                    logger.error("[RefactorAgent] Failed to apply change to %s: %s", change.file_path, exc)
+                except OSError:
                     action_failed = True
                     break
+            else:
+                applied_changes.append(change)
 
         updated_action = action.model_copy(
             update={
@@ -217,9 +157,4 @@ def apply(state: UpgradeState) -> dict[str, Any]:
         updated_actions.append(updated_action)
 
     updated_plan = plan_obj.model_copy(update={"actions": updated_actions})
-
-    applied = sum(1 for a in updated_actions if a.status == RefactorStatus.APPLIED)
-    failed = sum(1 for a in updated_actions if a.status == RefactorStatus.FAILED)
-    logger.info("[RefactorAgent] Apply complete — %d applied, %d failed", applied, failed)
-
     return {"refactor_plan": updated_plan}

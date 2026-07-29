@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from upgrade_agent.tools.repo_scanner import scan_repository, get_repo_size_mb, STACK_INDICATORS
+from upgrade_agent.tools.repo_scanner import scan_repository, get_repo_size_mb
+from upgrade_agent.plugins import get_registry
 
 
 class TestScanRepository:
@@ -25,12 +26,12 @@ class TestScanRepository:
 
     def test_dependencies_extracted_python(self, sample_python_repo: str) -> None:
         result = scan_repository(sample_python_repo)
-        dep_names = [d["name"].lower() for d in result["dependencies"]]
+        dep_names = [d.name.lower() for d in result["dependencies"]]
         assert "django" in dep_names
 
     def test_dependencies_extracted_node(self, sample_node_repo: str) -> None:
         result = scan_repository(sample_node_repo)
-        dep_names = [d["name"].lower() for d in result["dependencies"]]
+        dep_names = [d.name.lower() for d in result["dependencies"]]
         assert "react" in dep_names
 
     def test_file_counts_positive(self, sample_python_repo: str) -> None:
@@ -50,12 +51,11 @@ class TestScanRepository:
 
     def test_frameworks_detected_node(self, sample_node_repo: str) -> None:
         result = scan_repository(sample_node_repo)
-        # React and Express should be detected
-        assert any("React" in f or "Express" in f for f in result["frameworks"])
+        assert any("react" in f.lower() or "express" in f.lower() for f in result["frameworks"])
 
     def test_frameworks_detected_python(self, sample_python_repo: str) -> None:
         result = scan_repository(sample_python_repo)
-        assert any("Django" in f or "Flask" in f for f in result["frameworks"])
+        assert any("django" in f.lower() or "flask" in f.lower() for f in result["frameworks"])
 
 
 class TestGetRepoSizeMb:
@@ -69,7 +69,11 @@ class TestGetRepoSizeMb:
         assert size == 0.0
 
 
-class TestStackIndicators:
-    def test_all_indicators_have_three_fields(self) -> None:
-        for key, val in STACK_INDICATORS.items():
-            assert len(val) == 3, f"Indicator '{key}' should have 3 elements, got {len(val)}"
+class TestPluginRegistryBuiltins:
+    def test_all_plugins_have_required_attributes(self) -> None:
+        registry = get_registry()
+        for p in registry.all_plugins:
+            assert p.name
+            assert p.ecosystem
+            assert isinstance(p.supported_languages, list)
+

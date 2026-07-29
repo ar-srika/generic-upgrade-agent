@@ -1,4 +1,4 @@
-"""Debt Agent — identify technical debt, deprecated APIs, and outdated libraries."""
+"""Debt Agent — identify technical debt using Rules Engine, Semgrep, AST, Git hotspots, and Gemini."""
 
 from __future__ import annotations
 
@@ -9,25 +9,12 @@ from langchain_core.messages import HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from ..config import get_settings
-from ..models.schemas import DebtResult
+from ..models.schemas import DebtItem, DebtResult, DebtScore, Severity
+from ..rules import get_default_engine
 from ..state import UpgradeState
-from ..tools.ast_tools import analyse_python_files
+from ..tools.semgrep_tools import run_semgrep
 
 logger = logging.getLogger(__name__)
-
-_SYSTEM_PROMPT = """You are the Debt Agent of the Generic Upgrade Agent pipeline.
-
-Given the output of the Analysis Agent, your job is to:
-1. Identify ALL technical debt items: deprecated APIs, outdated libraries, security vulnerabilities, 
-   high-complexity modules, breaking changes between versions.
-2. Assign a severity (low / medium / high / critical) and category to each item.
-3. Estimate the remediation effort in person-days for each item.
-4. Identify the top "hotspot" files — files concentrating the most debt.
-5. Write a concise `summary` (4-6 sentences) describing the overall debt landscape.
-
-Be specific: mention exact library names, version numbers, and API names where possible.
-Do NOT suggest how to fix yet (that's the Refactor Agent's job) — just identify and describe.
-"""
 
 
 def _build_llm() -> ChatGoogleGenerativeAI:
@@ -40,90 +27,116 @@ def _build_llm() -> ChatGoogleGenerativeAI:
 
 
 def run(state: UpgradeState) -> dict[str, Any]:
-    """Debt Agent node.
-
-    Uses the :class:`~upgrade_agent.models.schemas.AnalysisResult` from the
-    previous step plus optional AST analysis to produce a
-    :class:`~upgrade_agent.models.schemas.DebtResult`.
-
-    Parameters
-    ----------
-    state:
-        The current pipeline state.
-
-    Returns
-    -------
-    dict
-        Partial state update with ``debt_result`` and appended ``messages``.
-    """
     analysis = state.get("analysis_result")
     if analysis is None:
         raise ValueError("DebtAgent requires analysis_result to be present in state.")
 
     repo_path = state["repo_path"]
-    logger.info("[DebtAgent] Identifying technical debt for: %s", repo_path)
+    logger.info("[DebtAgent] Running Rules Engine, Semgrep, and debt evaluation for: %s", repo_path)
 
-    # ── AST analysis (Python-specific enrichment) ─────────────────────────────
-    ast_data: dict[str, Any] = {}
-    if "Python" in analysis.languages or "Python/TypeScript" in " ".join(analysis.languages):
-        logger.debug("[DebtAgent] Running Python AST analysis…")
-        ast_data = analyse_python_files(repo_path)
+    # 1. Run Rules Engine
+    rules_engine = get_default_engine()
+    rule_matches = rules_engine.evaluate_all(analysis)
+    logger.info("[DebtAgent] Rules engine matched %d modernization rules", len(rule_matches))
 
-    # ── LLM structured debt analysis ─────────────────────────────────────────
+    # Convert rule matches to DebtItems
+    rule_debt_items: list[DebtItem] = []
+    for idx, rm in enumerate(rule_matches, 1):
+        rule_debt_items.append(
+            DebtItem(
+                id=f"rule-{idx:03d}",
+                title=rm.title,
+                description=rm.description,
+                severity=rm.severity,
+                category="rule_violation",
+                suggested_fix=rm.recommendation,
+                effort_days=rm.effort_days,
+                rule_id=rm.rule_id,
+                source="rules_engine",
+            )
+        )
+
+    # 2. Run Semgrep Static Analysis
+    semgrep_findings = run_semgrep(repo_path)
+    semgrep_debt_items: list[DebtItem] = []
+    for idx, sf in enumerate(semgrep_findings[:20], 1):
+        semgrep_debt_items.append(
+            DebtItem(
+                id=f"semgrep-{idx:03d}",
+                title=f"Semgrep: {sf.rule_id}",
+                description=sf.message,
+                file_path=sf.file_path,
+                line_number=sf.line,
+                severity=sf.severity,
+                category=sf.category,
+                source="semgrep",
+            )
+        )
+
+    # 3. Calculate Debt Scores per file
+    file_scores: dict[str, float] = {}
+    hotspot_paths = [h.file_path for h in analysis.git_hotspots]
+
+    for h in analysis.git_hotspots:
+        file_scores[h.file_path] = h.hotspot_score * 0.4
+
+    for sf in semgrep_findings:
+        file_scores[sf.file_path] = file_scores.get(sf.file_path, 0) + (15 if sf.severity == Severity.HIGH else 5)
+
+    top_debt_scores: list[DebtScore] = []
+    for fp, score in sorted(file_scores.items(), key=lambda x: x[1], reverse=True)[:10]:
+        sev = Severity.LOW
+        if score > 40:
+            sev = Severity.CRITICAL
+        elif score > 20:
+            sev = Severity.HIGH
+        elif score > 10:
+            sev = Severity.MEDIUM
+
+        top_debt_scores.append(
+            DebtScore(
+                file_path=fp,
+                score=min(round(score, 1), 100.0),
+                band=sev,
+            )
+        )
+
+    # 4. LLM synthesis for overall DebtResult
     llm = _build_llm()
     structured_llm = llm.with_structured_output(DebtResult)
 
-    outdated_deps = [d for d in analysis.dependencies if d.is_outdated]
-    dep_summary = "\n".join(
-        f"  - {d.name} {d.current_version} → {d.latest_version or 'unknown latest'} [{d.ecosystem}]"
-        for d in outdated_deps[:30]
-    )
+    prompt_content = f"""You are the Debt Agent of Generic Upgrade Agent v0.2.0.
 
-    ast_section = ""
-    if ast_data:
-        high_complexity = ast_data.get("high_complexity_files", [])[:10]
-        deprecated = ast_data.get("deprecated_patterns", [])[:20]
-        ast_section = f"""
-## Python AST Analysis
-- **High-complexity files** (cyclomatic > 10): {high_complexity}
-- **Deprecated patterns found**: {deprecated}
-- **Files analysed**: {ast_data.get('total_analysed', 0)}
-"""
+Synthesize all technical debt findings below:
 
-    prompt_content = f"""{_SYSTEM_PROMPT}
+## Rules Engine Triggered ({len(rule_matches)} rules)
+{[f"[{rm.rule_id}] {rm.title} ({rm.severity.value})" for rm in rule_matches]}
 
-## Analysis Result Summary
-- **Languages**: {analysis.languages}
-- **Frameworks**: {analysis.frameworks}
-- **Build tools**: {[bt.name for bt in analysis.build_tools]}
-- **Total files**: {analysis.total_files}
-- **Total lines**: {analysis.total_lines}
-- **Analysis summary**: {analysis.summary}
+## Semgrep Findings ({len(semgrep_findings)} findings)
+{[f"[{sf.rule_id}] {sf.file_path}:{sf.line}" for sf in semgrep_findings[:10]]}
 
-## Outdated Dependencies ({len(outdated_deps)} found)
-{dep_summary or "  (none detected)"}
+## Git Hotspots ({len(analysis.git_hotspots)} files)
+{[f"{h.file_path} (score: {h.hotspot_score})" for h in analysis.git_hotspots[:5]]}
 
-## All Dependencies (first 50)
-{chr(10).join(f"  - {d.name} {d.current_version} [{d.ecosystem}]" for d in analysis.dependencies[:50])}
-
-{ast_section}
-
-## Target Versions Requested
-{state.get('target_versions', 'Not specified')}
-
-Produce a complete DebtResult with specific, actionable debt items.
-Each item must have a unique `id` (e.g. "debt-001", "debt-002").
+Produce a complete DebtResult. Combine the rule_debt_items and semgrep_debt_items into `items`, compute `total_effort_days`, and write a comprehensive `summary`.
 """
 
     user_message = HumanMessage(content=prompt_content)
-    logger.info("[DebtAgent] Invoking Gemini for debt analysis…")
+    logger.info("[DebtAgent] Invoking Gemini for debt synthesis…")
 
     result: DebtResult = structured_llm.invoke([user_message])
 
-    logger.info(
-        "[DebtAgent] Done — %d debt items, %.1f total effort days",
-        len(result.items),
-        result.total_effort_days,
+    combined_items = rule_debt_items + semgrep_debt_items + result.items
+    total_effort = sum(i.effort_days for i in combined_items)
+
+    result = result.model_copy(
+        update={
+            "items": combined_items,
+            "rule_matches": rule_matches,
+            "total_effort_days": round(total_effort, 1),
+            "hotspot_files": hotspot_paths[:10],
+            "top_debt_scores": top_debt_scores,
+        }
     )
 
     return {

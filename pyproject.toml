@@ -4,22 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "generic-upgrade-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "A multi-agent AI system for automating software repository modernization powered by Google Gemini"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Generic Upgrade Agent Contributors" }]
 keywords = [
-  "ai",
-  "agents",
-  "upgrade",
-  "modernization",
-  "langchain",
-  "langgraph",
-  "gemini",
+  "ai", "agents", "upgrade", "modernization", "langchain", "langgraph",
+  "gemini", "tree-sitter", "semgrep", "openrewrite", "static-analysis",
 ]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
@@ -27,6 +22,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Topic :: Software Development :: Libraries :: Application Frameworks",
   "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Code Generators",
 ]
 requires-python = ">=3.11"
 dependencies = [
@@ -43,9 +39,21 @@ dependencies = [
   "toml>=0.10.2",
   "packaging>=24.0",
   "pathspec>=0.12.1",
+  # v0.2.0 additions
+  "networkx>=3.3",
+  "jinja2>=3.1.4",
 ]
 
 [project.optional-dependencies]
+treesitter = [
+  "tree-sitter>=0.23.0",
+  "tree-sitter-python>=0.23.0",
+  "tree-sitter-javascript>=0.23.0",
+  "tree-sitter-java>=0.23.0",
+]
+graph = [
+  "graphviz>=0.20.3",
+]
 dev = [
   "pytest>=8.2.0",
   "pytest-cov>=5.0.0",
