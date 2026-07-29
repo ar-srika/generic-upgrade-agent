@@ -11,7 +11,7 @@
 
 **AI-powered, multi-agent software repository modernisation tool powered by Google Gemini + LangGraph.**
 
-[Installation](#installation) • [Quick Start](#quick-start) • [How It Works](#how-it-works) • [Documentation](#documentation) • [Contributing](#contributing)
+[Installation](#installation) • [Quick Start](#quick-start) • [Features](#features) • [CLI Reference](#cli-reference) • [Documentation](#documentation) • [Contributing](#contributing)
 
 </div>
 
@@ -19,9 +19,9 @@
 
 ## Overview
 
-The **Generic Upgrade Agent** is a multi-agent AI system that automates the analysis, planning, and execution of software upgrade tasks across any tech stack — Java, Python, JavaScript/TypeScript, Go, Rust, Ruby, PHP, Dart, .NET, and more.
+The **Generic Upgrade Agent** (v0.2.0) is a modular, multi-agent AI framework designed to automate analysis, technical debt detection, refactoring, regression testing, and report generation for modernizing legacy software repositories across any tech stack.
 
-It breaks the upgrade problem into five specialised AI agents, each with a focused responsibility, orchestrated by a LangGraph pipeline with a **human-in-the-loop** review gate before any code changes are applied.
+It combines a **Pluggable Stack Architecture**, a **Declarative Rules Engine**, **Git History Hotspot Analysis**, **Tree-sitter & Semgrep Static Analysis**, **NetworkX Dependency Graphs**, and **Automated Refactoring Integrations** (OpenRewrite, 2to3, ESLint) into a unified LangGraph pipeline with a **human-in-the-loop** approval gate.
 
 ```
 ┌─────────────┐   ┌────────────┐   ┌───────────────┐   ┌──────────────────┐   ┌──────────────┐   ┌──────────────┐
@@ -32,14 +32,16 @@ It breaks the upgrade problem into five specialised AI agents, each with a focus
 
 ## Features
 
-- 🔍 **Universal stack detection** — 20+ languages and ecosystems (Maven, npm, pip, Cargo, Go modules, Bundler, Composer, and more)
-- 🏚 **Technical debt identification** — deprecated APIs, outdated libraries, security advisories, cyclomatic complexity hotspots
-- 🔧 **AI-powered refactor planning** — concrete, file-level change proposals with risk estimates
-- 👤 **Human-in-the-loop gate** — review and approve/reject the proposed changes interactively before any file is touched
-- 🧪 **Automated test execution** — auto-detect and run your existing test suite, detect regressions
-- 📊 **Rich upgrade report** — executive summary, feasibility score, effort estimates, and a full markdown report
-- 🤖 **Powered by Google Gemini** — configurable model (1.5 Pro, 1.5 Flash, 2.0 Flash)
-- 🔒 **Dry-run mode** — preview all changes without touching any files
+- 🔌 **Pluggable Stack Architecture** — Modular plugins (`StackPlugin` protocol) for Python, Java, Node.js, and more. Easily plug in new language stacks.
+- 🎯 **Declarative Rules Engine** — 50+ built-in modernization rules (e.g. `Spring Boot 2.x → 3.x`, `Java 8/11 → 17`, `Log4j < 2.17`, `Python 3.8 → 3.12`, `Django 5`, `React 18`, `AngularJS EOL`).
+- 🔥 **Git History Hotspot Detection** — Ranks high-risk files by calculating commit churn × cyclomatic complexity from Git history.
+- 🌲 **Tree-sitter AST Parsing** — Language-agnostic code analysis to extract classes, functions, and imports.
+- 🛡️ **Semgrep Integration** — Runs Semgrep static analysis for automated vulnerability and code smell detection.
+- 🕸️ **Dependency Graph & Conflict Detection** — NetworkX-powered dependency graph builder with Graphviz DOT export and version conflict detection.
+- ⚙️ **Automated Refactoring Tools** — Integrates OpenRewrite recipes (Java/Spring Boot), 2to3 (Python 2→3), ESLint `--fix` (JS/TS), and LLM patch generation.
+- 👤 **Human-in-the-loop Approval** — Interactively review proposed code changes before applying them.
+- 📊 **Dual Format Reporting** — Generates both self-contained Jinja2 HTML dashboards and rich Markdown reports with feasibility scores and action items.
+- 🔒 **Dry-run Mode** — Preview all refactor plans without writing to disk.
 
 ## Installation
 
@@ -74,22 +76,31 @@ cp .env.example .env
 ### 2. Run the full upgrade pipeline
 
 ```bash
-upgrade-agent run ./my-project
+upgrade-agent run ./my-project --output report.html
 ```
 
-### 3. Specify target versions
-
-```bash
-upgrade-agent run ./my-project \
-  --target python:3.12 \
-  --target django:5.0 \
-  --output upgrade_report.md
-```
-
-### 4. Quick scan (no LLM required)
+### 3. Quick structural scan
 
 ```bash
 upgrade-agent analyze ./my-project
+```
+
+### 4. Check Git churn & complexity hotspots
+
+```bash
+upgrade-agent hotspots ./my-project
+```
+
+### 5. Check modernization rules against repo
+
+```bash
+upgrade-agent rules check ./my-project
+```
+
+### 6. Export dependency graph (DOT format)
+
+```bash
+upgrade-agent graph ./my-project --output deps.dot
 ```
 
 ## How It Works
@@ -98,33 +109,16 @@ upgrade-agent analyze ./my-project
 
 | # | Agent | Responsibility |
 |---|-------|---------------|
-| 1 | **Analysis Agent** | Scans the repo structure, detects languages/frameworks, extracts all dependency versions |
-| 2 | **Debt Agent** | Identifies technical debt: deprecated APIs, outdated libs, high-complexity hotspots, security issues |
-| 3 | **Refactor Agent** | Generates a concrete, file-level refactor plan with diffs and effort estimates |
-| — | **👤 Human Review** | Presents the plan for your approval — no changes are applied until you say yes |
-| 4 | **Test Agent** | Runs your existing test suite, detects regressions after changes are applied |
-| 5 | **Report Agent** | Synthesises everything into an executive summary with feasibility score and recommendations |
-
-### Human-in-the-Loop Review
-
-After the Refactor Agent produces its plan, the pipeline **pauses** and presents:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  ⚠  HUMAN REVIEW REQUIRED                      │
-│                                                                  │
-│  The Refactor Agent has produced the plan above.                │
-│  Review the proposed changes carefully before approving.         │
-└─────────────────────────────────────────────────────────────────┘
-
-✅  Approve and apply all proposed changes? [y/N]:
-```
-
-You can review each proposed change, then approve or reject. If rejected, the pipeline skips the apply step and goes directly to reporting.
+| 1 | **Analysis Agent** | Runs stack plugins, extracts dependencies & framework versions, builds dependency graph, computes Git hotspots |
+| 2 | **Debt Agent** | Evaluates Rules Engine matches, Semgrep static analysis findings, and AST complexity to score technical debt |
+| 3 | **Refactor Agent** | Routes tasks to OpenRewrite, 2to3, ESLint, or generates LLM code patch proposals |
+| — | **👤 Human Review** | Interactively presents the proposed refactor actions for human operator approval |
+| 4 | **Test Agent** | Auto-detects and runs existing test suite (pytest/npm/mvn/gradle/go/cargo/rake), detecting post-refactor regressions |
+| 5 | **Report Agent** | Computes feasibility score & effort estimate; renders self-contained HTML dashboard & Markdown report |
 
 ## Configuration
 
-All configuration is via environment variables or a `.env` file:
+All configuration is handled via environment variables or a `.env` file:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -134,54 +128,53 @@ All configuration is via environment variables or a `.env` file:
 | `DRY_RUN` | `false` | Preview changes without writing to disk |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
-See [`.env.example`](.env.example) for all options.
-
 ## CLI Reference
 
 ```
 Usage: upgrade-agent [OPTIONS] COMMAND [ARGS]...
 
-  🤖  Generic Upgrade Agent — AI-powered repository modernisation.
+  🤖 Generic Upgrade Agent — AI-powered repository modernisation (v0.2.0).
 
 Options:
   --version        Show the version and exit.
-  --log-level TEXT Override log level.
+  --log-level TEXT Override log level (DEBUG/INFO/WARNING/ERROR).
   --help           Show this message and exit.
 
 Commands:
-  run      Run the full upgrade pipeline on REPO_PATH.
-  analyze  Run only the Analysis Agent (quick scan, no LLM required).
+  run       Run the full upgrade pipeline on REPO_PATH.
+  analyze   Run structural scan and plugin detection on REPO_PATH.
+  hotspots  Analyze Git history to detect complexity + churn hotspots.
+  rules     Manage and evaluate modernization rules (list / check).
+  graph     Build dependency graph and export as Graphviz DOT.
 ```
 
-### `upgrade-agent run`
+### Command Examples
 
+```bash
+# Run full upgrade pipeline and save HTML report
+upgrade-agent run ./my-project --target python:3.12 --output report.html
+
+# List all 50+ built-in modernization rules
+upgrade-agent rules list
+
+# Evaluate rules engine against target repository
+upgrade-agent rules check ./my-project
+
+# Analyze Git churn hotspots
+upgrade-agent hotspots ./my-project
+
+# Export dependency graph to Graphviz DOT
+upgrade-agent graph ./my-project --output deps.dot
 ```
-upgrade-agent run [OPTIONS] REPO_PATH
 
-  --target, -t NAME:VERSION  Target version (repeatable)
-  --output, -o FILE          Save markdown report to file
-  --thread-id TEXT           Resume a specific LangGraph run
-```
+## Supported Tech Stacks & Plugins
 
-## Supported Tech Stacks
-
-| Language / Stack | Build Tool | Ecosystem |
-|-----------------|-----------|-----------|
-| Java / Kotlin | Maven, Gradle | maven |
-| Python | pip, poetry, hatch, pipenv | pip |
-| JavaScript / TypeScript | npm, yarn, pnpm | npm |
-| Rust | Cargo | cargo |
-| Go | Go modules | go |
-| Ruby | Bundler | rubygems |
-| PHP | Composer | packagist |
-| Dart / Flutter | pub | pub |
-| C# / .NET | dotnet | nuget |
-| Swift | Swift Package Manager | spm |
-| Elixir | Mix | hex |
-| Scala | sbt | maven |
-| Haskell | Stack, Cabal | hackage |
-| Clojure | Leiningen, tools.deps | clojars |
-| Docker / IaC | Docker, Terraform | — |
+| Stack Plugin | Ecosystem | Supported Frameworks & Tools |
+|--------------|-----------|------------------------------|
+| **Python** | `pip`, `poetry`, `hatch` | Django, Flask, FastAPI, Celery, Pydantic (2to3 refactoring) |
+| **Java** | `maven`, `gradle` | Spring Boot, Jakarta EE, Log4j (OpenRewrite recipes) |
+| **Node.js** | `npm`, `yarn`, `pnpm` | React, Express, Next.js, Vue, Angular (ESLint `--fix`) |
+| **Generic** | `cargo`, `go`, `rubygems`, `composer`, `nuget` | Automatic stack indicator & test-command detection |
 
 ## Development
 
@@ -191,36 +184,22 @@ git clone https://github.com/ar-srika/generic-upgrade-agent.git
 cd generic-upgrade-agent
 pip install -e ".[dev]"
 
-# Run tests
-pytest tests/ -v --cov=src/upgrade_agent
+# Run full test suite (67 passed)
+python -m pytest tests/ -v
 
-# Lint
+# Lint & type check
 ruff check src/ tests/
 black --check src/ tests/
-
-# Type check
 mypy src/upgrade_agent/
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution guide.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for full developer guidance.
 
-## Architecture
+## Documentation
 
-See [docs/architecture.md](docs/architecture.md) for a detailed system diagram and design decisions.
-
-## Roadmap
-
-- [ ] OpenRewrite integration for Java (automated apply recipes)
-- [ ] ESLint autofix integration for JavaScript/TypeScript
-- [ ] `2to3` integration for Python 2→3 migration
-- [ ] GitHub App for PR-based upgrade workflows
-- [ ] Persistent SQLite checkpointer for long-running jobs
-- [ ] Web UI for report viewing
-- [ ] Slack/Teams notification integration
-
-## Contributing
-
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and open a PR.
+- [Architecture Guide](docs/architecture.md) — System design & pipeline graph
+- [Usage Guide](docs/usage.md) — Detailed CLI and API usage examples
+- [Changelog](CHANGELOG.md) — Release notes & version history
 
 ## License
 
